@@ -30,9 +30,38 @@ Move the file. Install is for the layout itself.
    by hand is allowed; it is one of the layout names.
 
    ```
-   git clone https://github.com/krisyotam/machina.git ~/src/machina
+   python3 - <<'PYCLONE'
+   import os, re, subprocess
+   version = subprocess.check_output(["git", "version"], text=True)
+   match = re.match(r"git version (\d+)\.(\d+)\.(\d+)", version)
+   if not match or tuple(map(int, match.groups())) < (2, 56, 1):
+       raise SystemExit("Upgrade to Git 2.56.1+ with TLS 1.3-capable libcurl/backend")
+   policy = subprocess.run(["git", "config", "--null", "--name-only",
+                            "--get-regexp", r"^http(\..*)?\.sslverify$"],
+                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+   if policy.returncode not in (0, 1):
+       raise SystemExit("Cannot read Git verification policy; clone stopped")
+   args = ["git", "-c", "http.sslVerify=true", "-c",
+           "http.https://github.com/krisyotam/machina.git.sslVerify=true"]
+   for key in policy.stdout.split(b"\0"):
+       if key:
+           args += ["-c", os.fsdecode(key) + "=true"]
+   env = dict(os.environ)
+   env.pop("GIT_SSL_NO_VERIFY", None)
+   env.update(GIT_SSL_VERSION="tlsv1.3", GIT_ALLOW_PROTOCOL="https")
+   subprocess.run(args + ["clone", "https://github.com/krisyotam/machina.git",
+                           os.path.expanduser("~/src/machina")], env=env, check=True)
+   PYCLONE
    cd ~/src/machina
    ```
+
+   The bootstrap uses Python 3's standard library to apply the same
+   TLS policy as the model installer. It retains Git authentication,
+   CA paths and client certificates, requires TLS 1.3 and verification,
+   and rejects non-HTTPS rewrites and redirects. Unsupported clients
+   must be upgraded; do not retry with weaker settings. Hybrid-only
+   KEX remains blocked on the current Git/OpenSSL path; see
+   `docs/model.md`. TLS 1.3 alone does not establish PQ protection.
 
 2. Read-only pass:
 

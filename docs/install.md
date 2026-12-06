@@ -26,6 +26,12 @@ On a Kris machine, do not run `make` unless he said "build".
 3. `bin`: install `machina` into `~/.local/bin` and link the short names
 4. `skills`: copy the operator and install skills into each CLI
 
+The network clone requires Git 2.56.1 or newer and a TLS 1.3-capable
+libcurl/TLS backend. It enforces TLS 1.3, certificate/name verification
+and HTTPS-only transports, including redirects. Local checkouts and
+cached templates do not need a network client. See [Model](model.md)
+for the remaining hybrid KEX and provider-authentication limits.
+
 Each step can be run alone: `machina install model`,
 `machina install dirs`, `machina install bin`,
 `machina install skills`.
@@ -72,7 +78,8 @@ program against a disposable tree.
 ## First boot on a new machine
 
 1. Clone this repo into `~/src/machina` (create `~/src` by hand if
-   you have to).
+   you have to). Use the verified-HTTPS bootstrap procedure in
+   [the install skill](../skills/machina-install/SKILL.md#procedure).
 2. `go run ./cmd/machina install`
 3. Edit `~/.config/model/hosts.md` and `~/.config/model/models.env`.
 4. Confirm `disk` and `home-map` print something sane, and that

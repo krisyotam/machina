@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -108,14 +109,76 @@ func findModelRepo(w io.Writer, opt options) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(cache), 0o755); err != nil {
 		return "", err
 	}
-	cmd := exec.Command("git", "clone", "--depth", "1", modelRepoURL, cache)
+	cmd, err := modelCloneCommand("git", os.Environ(), cache)
+	if err != nil {
+		return "", err
+	}
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
-		return "", fmt.Errorf("git clone %s: %w", modelRepoURL, err)
+		return "", fmt.Errorf("git clone %s (TLS 1.3 and verified HTTPS required; upgrade Git/libcurl/TLS backend if unsupported): %w", modelRepoURL, err)
 	}
 	printAct(w, "clone", tilde(opt.home, cache), "")
 	return cache, nil
+}
+
+// modelCloneCommand keeps Git's authentication, CA and client-certificate
+// settings. Only the child transport policy is tightened; no global config is
+// written. Git 2.56.1's HTTP implementation requires libcurl >= 7.61.0,
+// recognizes tlsv1.3, and applies GIT_ALLOW_PROTOCOL to redirects as well.
+func modelCloneCommand(git string, env []string, dst string) (*exec.Cmd, error) {
+	version := exec.Command(git, "version")
+	version.Env = env
+	out, err := version.Output()
+	if err != nil || !modelGitVersionOK(string(out)) {
+		return nil, fmt.Errorf("model clone requires Git 2.56.1 or newer with TLS 1.3-capable libcurl/backend; upgrade the client")
+	}
+
+	// URL-specific sslVerify settings outrank an unscoped -c setting. Read
+	// names only, including includes and command-scope config, and override
+	// every such key. Never print config output, which may contain user URLs.
+	cfg := exec.Command(git, "config", "--null", "--name-only", "--get-regexp", `^http(\..*)?\.sslverify$`)
+	cfg.Env = env
+	keys, err := cfg.Output()
+	if err != nil {
+		if e, ok := err.(*exec.ExitError); !ok || e.ExitCode() != 1 {
+			return nil, fmt.Errorf("cannot read Git certificate-verification policy; clone stopped")
+		}
+	}
+	args, childEnv := modelClonePolicy(env, string(keys))
+	args = append(args, "clone", "--depth", "1", modelRepoURL, dst)
+	cmd := exec.Command(git, args...)
+	cmd.Env = childEnv
+	return cmd, nil
+}
+
+func modelGitVersionOK(version string) bool {
+	var major, minor, patch int
+	if _, err := fmt.Sscanf(strings.TrimSpace(version), "git version %d.%d.%d", &major, &minor, &patch); err != nil {
+		return false
+	}
+	return major > 2 || major == 2 && (minor > 56 || minor == 56 && patch >= 1)
+}
+
+func modelClonePolicy(env []string, verifyKeys string) ([]string, []string) {
+	args := []string{"-c", "http.sslVerify=true", "-c", "http." + modelRepoURL + ".sslVerify=true"}
+	for _, key := range strings.Split(verifyKeys, "\x00") {
+		if key != "" {
+			args = append(args, "-c", key+"=true")
+		}
+	}
+	childEnv := make([]string, 0, len(env)+2)
+	for _, entry := range env {
+		key, _, _ := strings.Cut(entry, "=")
+		switch key {
+		case "GIT_SSL_NO_VERIFY", "GIT_SSL_VERSION", "GIT_ALLOW_PROTOCOL":
+			// Presence alone disables verification, even with an empty value.
+		default:
+			childEnv = append(childEnv, entry)
+		}
+	}
+	childEnv = append(childEnv, "GIT_SSL_VERSION=tlsv1.3", "GIT_ALLOW_PROTOCOL=https")
+	return args, childEnv
 }
 
 func looksLikeModel(dir string) bool {
